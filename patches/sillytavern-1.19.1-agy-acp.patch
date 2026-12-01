@@ -1,0 +1,262 @@
+diff --git a/public/index.html b/public/index.html
+index 7b028e4..e38d33a 100644
+--- a/public/index.html
++++ b/public/index.html
+@@ -2138,7 +2138,7 @@
+                                             </div>
+                                         </div>
+                                     </div>
+-                                    <div class="range-block" data-source="deepseek,aimlapi,openrouter,custom,claude,xai,makersuite,vertexai,pollinations,moonshot,mistralai,fireworks,cometapi,electronhub,chutes,azure_openai,nanogpt,zai,workers_ai">
++                                    <div class="range-block" data-source="deepseek,aimlapi,openrouter,custom,agy_acp,claude,xai,makersuite,vertexai,pollinations,moonshot,mistralai,fireworks,cometapi,electronhub,chutes,azure_openai,nanogpt,zai,workers_ai">
+                                         <label for="openai_show_thoughts" class="checkbox_label widthFreeExpand">
+                                             <input id="openai_show_thoughts" type="checkbox" />
+                                             <span data-i18n="Request model reasoning">Request model reasoning</span>
+@@ -2923,6 +2923,7 @@
+                             <optgroup>
+                                 <option value="openai">OpenAI</option>
+                                 <option value="custom" data-i18n="Custom (OpenAI-compatible)">Custom (OpenAI-compatible)</option>
++                                <option value="agy_acp">AGY ACP (Native)</option>
+                             </optgroup>
+                             <optgroup>
+                                 <option value="ai21">AI21</option>
+@@ -3573,6 +3574,15 @@
+                                 <option value="" data-i18n="-- Connect to the API --">-- Connect to the API --</option>
+                             </select>
+                         </div>
++                        <div id="agy_acp_form" data-source="agy_acp">
++                            <div class="neutral_warning">
++                                Native AGY ACP channel (local stdio, isolated workspace &amp; zero MCP). Uses local personal AGY login — no API key needed. Background/quiet extension requests are blocked by hard gate; bind automatic extensions to a regular API Connection Profile.
++                            </div>
++                            <h4>AGY ACP Model</h4>
++                            <select id="model_agy_acp_select">
++                                <option value="">-- Click Connect to load AGY ACP models --</option>
++                            </select>
++                        </div>
+                         <div id="minimax_form" data-source="minimax">
+                             <h4 data-i18n="MiniMax API Key">MiniMax API Key</h4>
+                             <div class="flex-container">
+diff --git a/public/scripts/RossAscends-mods.js b/public/scripts/RossAscends-mods.js
+index 8ad8072..a0cf4fa 100644
+--- a/public/scripts/RossAscends-mods.js
++++ b/public/scripts/RossAscends-mods.js
+@@ -411,6 +411,7 @@ function RA_autoconnect(PrevApi) {
+                     || (secret_state[SECRET_KEYS.MINIMAX] && oai_settings.chat_completion_source == chat_completion_sources.MINIMAX)
+                     || (isValidUrl(oai_settings.custom_url) && oai_settings.chat_completion_source == chat_completion_sources.CUSTOM)
+                     || (secret_state[SECRET_KEYS.AZURE_OPENAI] && oai_settings.chat_completion_source == chat_completion_sources.AZURE_OPENAI)
++                    || oai_settings.chat_completion_source === chat_completion_sources.AGY_ACP
+                 ) {
+                     $('#api_button_openai').trigger('click');
+                 }
+diff --git a/public/scripts/openai.js b/public/scripts/openai.js
+index bab82ee..581015f 100644
+--- a/public/scripts/openai.js
++++ b/public/scripts/openai.js
+@@ -201,6 +201,7 @@ export const chat_completion_sources = {
+     SILICONFLOW: 'siliconflow',
+     WORKERS_AI: 'workers_ai',
+     MINIMAX: 'minimax',
++    AGY_ACP: 'agy_acp',
+ };
+ 
+ const character_names_behavior = {
+@@ -334,6 +335,7 @@ export const settingsToUpdate = {
+     siliconflow_endpoint: ['#siliconflow_endpoint', 'siliconflow_endpoint', false, true],
+     minimax_model: ['#model_minimax_select', 'minimax_model', false, true],
+     minimax_endpoint: ['#minimax_endpoint', 'minimax_endpoint', false, true],
++    agy_acp_model: ['#model_agy_acp_select', 'agy_acp_model', false, true],
+     electronhub_model: ['#model_electronhub_select', 'electronhub_model', false, true],
+     nanogpt_model: ['#model_nanogpt_select', 'nanogpt_model', false, true],
+     nanogpt_provider: ['#nanogpt_provider', 'nanogpt_provider', false, true],
+@@ -451,6 +453,7 @@ const default_settings = {
+     siliconflow_endpoint: SILICONFLOW_ENDPOINT.GLOBAL,
+     minimax_model: 'MiniMax-M2.7',
+     minimax_endpoint: MINIMAX_ENDPOINT.GLOBAL,
++    agy_acp_model: '',
+     electronhub_model: 'gpt-4o-mini',
+     nanogpt_model: 'gpt-4o-mini',
+     nanogpt_provider: '',
+@@ -1775,6 +1778,8 @@ export function getChatCompletionModel(settings = null) {
+             return settings.zai_model;
+         case chat_completion_sources.WORKERS_AI:
+             return settings.workers_ai_model;
++        case chat_completion_sources.AGY_ACP:
++            return settings.agy_acp_model;
+         default:
+             console.error(`Unknown chat completion source: ${source}`);
+             return '';
+@@ -2230,6 +2235,20 @@ function saveModelList(data) {
+         $('#model_pollinations_select').val(oai_settings.pollinations_model).trigger('change');
+     }
+ 
++    if (oai_settings.chat_completion_source === chat_completion_sources.AGY_ACP) {
++        $('#model_agy_acp_select').empty();
++        model_list.forEach((model) => {
++            $('#model_agy_acp_select').append($('<option>', { value: model.id, text: model.name || model.id }));
++        });
++
++        const selectedModel = model_list.find(model => model.id === oai_settings.agy_acp_model);
++        if (model_list.length > 0 && (!selectedModel || !oai_settings.agy_acp_model)) {
++            oai_settings.agy_acp_model = model_list[0].id;
++        }
++
++        $('#model_agy_acp_select').val(oai_settings.agy_acp_model).trigger('change');
++    }
++
+     if (oai_settings.chat_completion_source === chat_completion_sources.MAKERSUITE) {
+         // Clear only the "Other" optgroup for dynamic models
+         $('#google_other_models').empty();
+@@ -3002,6 +3021,21 @@ export async function createGenerationParameters(settings, model, type, messages
+         generate_data.pollinations_endpoint = settings.pollinations_endpoint || POLLINATIONS_ENDPOINT.AUTHENTICATED;
+     }
+ 
++    if (settings.chat_completion_source === chat_completion_sources.AGY_ACP) {
++        // Only an explicit main-chat type may pass the server gate; a missing type is sent as 'unmarked' and refused.
++        generate_data.acp_request_type = typeof type === 'string' && type ? type : 'unmarked';
++        generate_data.acp_chat_id = getCurrentChatId() || 'default';
++        delete generate_data.temperature;
++        delete generate_data.top_p;
++        delete generate_data.top_k;
++        delete generate_data.frequency_penalty;
++        delete generate_data.presence_penalty;
++        delete generate_data.logit_bias;
++        delete generate_data.stop;
++        delete generate_data.tools;
++        delete generate_data.tool_choice;
++    }
++
+     if (settings.chat_completion_source === chat_completion_sources.SILICONFLOW) {
+         generate_data.siliconflow_endpoint = settings.siliconflow_endpoint || SILICONFLOW_ENDPOINT.GLOBAL;
+     }
+@@ -3286,7 +3320,7 @@ export function getStreamingReply(data, state, { chatCompletionSource = null, ov
+             }
+         });
+         return data.choices?.[0]?.delta?.content ?? data.choices?.[0]?.message?.content ?? data.choices?.[0]?.text ?? '';
+-    } else if ([chat_completion_sources.CUSTOM, chat_completion_sources.POLLINATIONS, chat_completion_sources.AIMLAPI, chat_completion_sources.MOONSHOT, chat_completion_sources.COMETAPI, chat_completion_sources.ELECTRONHUB, chat_completion_sources.NANOGPT, chat_completion_sources.ZAI, chat_completion_sources.SILICONFLOW, chat_completion_sources.CHUTES, chat_completion_sources.WORKERS_AI, chat_completion_sources.FIREWORKS].includes(chat_completion_source)) {
++    } else if ([chat_completion_sources.CUSTOM, chat_completion_sources.AGY_ACP, chat_completion_sources.POLLINATIONS, chat_completion_sources.AIMLAPI, chat_completion_sources.MOONSHOT, chat_completion_sources.COMETAPI, chat_completion_sources.ELECTRONHUB, chat_completion_sources.NANOGPT, chat_completion_sources.ZAI, chat_completion_sources.SILICONFLOW, chat_completion_sources.CHUTES, chat_completion_sources.WORKERS_AI, chat_completion_sources.FIREWORKS].includes(chat_completion_source)) {
+         if (show_thoughts) {
+             state.reasoning +=
+                 data.choices?.filter(x => x?.delta?.reasoning_content)?.[0]?.delta?.reasoning_content ??
+@@ -5625,6 +5659,11 @@ async function onModelChange() {
+         oai_settings.pollinations_model = value;
+     }
+ 
++    if (value && $(this).is('#model_agy_acp_select')) {
++        console.log('AGY ACP model changed to', value);
++        oai_settings.agy_acp_model = value;
++    }
++
+     if ($(this).is('#model_aimlapi_select')) {
+         if (!value || !hasModelsLoaded) {
+             console.debug('Null AI/ML model selected. Ignoring.');
+@@ -5879,6 +5918,13 @@ async function onModelChange() {
+         $('#temp_openai').attr('max', oai_max_temp).val(oai_settings.temp_openai).trigger('input');
+     }
+ 
++    if (oai_settings.chat_completion_source === chat_completion_sources.AGY_ACP) {
++        const maxContext = oai_settings.max_context_unlocked ? unlocked_max : max_1mil;
++        $('#openai_max_context').attr('max', maxContext);
++        oai_settings.openai_max_context = Math.min(Number($('#openai_max_context').attr('max')), oai_settings.openai_max_context);
++        $('#openai_max_context').val(oai_settings.openai_max_context).trigger('input');
++    }
++
+     if (oai_settings.chat_completion_source === chat_completion_sources.DEEPSEEK) {
+         const maxContext = oai_settings.max_context_unlocked ? unlocked_max : max_1mil;
+         $('#openai_max_context').attr('max', maxContext);
+@@ -6063,6 +6109,7 @@ async function onConnectButtonClick(e) {
+         [chat_completion_sources.POLLINATIONS]: { key: SECRET_KEYS.POLLINATIONS, selector: '#api_key_pollinations', proxy: false, keyless: oai_settings.pollinations_endpoint === POLLINATIONS_ENDPOINT.ANONYMOUS },
+         [chat_completion_sources.WORKERS_AI]: { key: SECRET_KEYS.WORKERS_AI, selector: '#api_key_workers_ai', proxy: false },
+         [chat_completion_sources.MINIMAX]: { key: SECRET_KEYS.MINIMAX, selector: '#api_key_minimax', proxy: false },
++        [chat_completion_sources.AGY_ACP]: { key: '', selector: '', proxy: false, keyless: true },
+     };
+ 
+     // Vertex AI Express version - use API key
+@@ -6080,7 +6127,7 @@ async function onConnectButtonClick(e) {
+ 
+     // Other generic configs
+     const config = apiSourceConfig[oai_settings.chat_completion_source];
+-    if (config) {
++    if (config && config.selector) {
+         const apiKey = String($(config.selector).val()).trim();
+         if (apiKey.length) {
+             await writeSecret(config.key, apiKey);
+@@ -6157,6 +6204,8 @@ function toggleChatCompletionForms() {
+         $('#model_zai_select').trigger('change');
+     } else if (oai_settings.chat_completion_source == chat_completion_sources.WORKERS_AI) {
+         $('#model_workers_ai_select').trigger('change');
++    } else if (oai_settings.chat_completion_source == chat_completion_sources.AGY_ACP) {
++        $('#model_agy_acp_select').trigger('change');
+     }
+ 
+     $('[data-source]').each(function () {
+@@ -6321,6 +6370,8 @@ export function isImageInliningSupported() {
+             return (Array.isArray(model_list) && model_list.find(m => m.id === oai_settings.openrouter_model)?.architecture?.input_modalities?.includes('image'));
+         case chat_completion_sources.CUSTOM:
+             return true;
++        case chat_completion_sources.AGY_ACP:
++            return true;
+         case chat_completion_sources.MISTRALAI:
+             return (Array.isArray(model_list) && model_list.find(m => m.id === oai_settings.mistralai_model)?.capabilities?.vision);
+         case chat_completion_sources.COHERE:
+@@ -7377,6 +7428,7 @@ export function initOpenAI() {
+     $('#azure_openai_model').on('change', onModelChange);
+     $('#model_zai_select').on('change', onModelChange);
+     $('#model_workers_ai_select').on('change', onModelChange);
++    $('#model_agy_acp_select').on('change', onModelChange);
+     $('#settings_preset_openai').on('change', onSettingsPresetChange);
+     $('#new_oai_preset').on('click', onNewPresetClick);
+     $('#delete_oai_preset').on('click', onDeletePresetClick);
+diff --git a/public/scripts/slash-commands.js b/public/scripts/slash-commands.js
+index 78018cc..be06b21 100644
+--- a/public/scripts/slash-commands.js
++++ b/public/scripts/slash-commands.js
+@@ -6275,6 +6275,7 @@ function getModelOptions(quiet) {
+         { id: 'model_cometapi_select', api: 'openai', type: chat_completion_sources.COMETAPI },
+         { id: 'model_zai_select', api: 'openai', type: chat_completion_sources.ZAI },
+         { id: 'model_workers_ai_select', api: 'openai', type: chat_completion_sources.WORKERS_AI },
++        { id: 'model_agy_acp_select', api: 'openai', type: chat_completion_sources.AGY_ACP },
+         { id: 'model_novel_select', api: 'novel', type: null },
+         { id: 'horde_model', api: 'koboldhorde', type: null },
+     ];
+diff --git a/src/constants.js b/src/constants.js
+index 06f42fb..501a94c 100644
+--- a/src/constants.js
++++ b/src/constants.js
+@@ -211,6 +211,7 @@ export const CHAT_COMPLETION_SOURCES = {
+     SILICONFLOW: 'siliconflow',
+     MINIMAX: 'minimax',
+     WORKERS_AI: 'workers_ai',
++    AGY_ACP: 'agy_acp',
+ };
+ 
+ /**
+diff --git a/src/endpoints/backends/chat-completions.js b/src/endpoints/backends/chat-completions.js
+index 0d98c77..e50882b 100644
+--- a/src/endpoints/backends/chat-completions.js
++++ b/src/endpoints/backends/chat-completions.js
+@@ -5,6 +5,7 @@ import util from 'node:util';
+ import express from 'express';
+ import fetch from 'node-fetch';
+ import urlJoin from 'url-join';
++import { handleAgyAcpGenerate, handleAgyAcpStatus } from './agy-acp.js';
+ 
+ import {
+     AIMLAPI_HEADERS,
+@@ -1784,7 +1785,9 @@ router.post('/status', async function (request, statusResponse) {
+         let headers = {};
+         let queryParams = {};
+ 
+-        if (request.body.chat_completion_source === CHAT_COMPLETION_SOURCES.OPENAI) {
++        if (request.body.chat_completion_source === CHAT_COMPLETION_SOURCES.AGY_ACP) {
++            return await handleAgyAcpStatus(request, statusResponse);
++        } else if (request.body.chat_completion_source === CHAT_COMPLETION_SOURCES.OPENAI) {
+             apiUrl = new URL(request.body.reverse_proxy || API_OPENAI).toString();
+             apiKey = request.body.reverse_proxy ? request.body.proxy_password : readSecret(request.user.directories, SECRET_KEYS.OPENAI, request.body.secret_id);
+             headers = {};
+@@ -2270,6 +2273,7 @@ router.post('/generate', async function (request, response) {
+             case CHAT_COMPLETION_SOURCES.MINIMAX: return await sendMinimaxRequest(request, response);
+             case CHAT_COMPLETION_SOURCES.ELECTRONHUB: return await sendElectronHubRequest(request, response);
+             case CHAT_COMPLETION_SOURCES.AZURE_OPENAI: return await sendAzureOpenAIRequest(request, response);
++            case CHAT_COMPLETION_SOURCES.AGY_ACP: return await handleAgyAcpGenerate(request, response);
+         }
+ 
+         let apiUrl;
