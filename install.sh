@@ -41,8 +41,8 @@ GIT_CEILING_DIRECTORIES="$(dirname "$ST_ABS")"
 export GIT_CEILING_DIRECTORIES
 
 is_patched() { grep -q "agy_acp" src/constants.js; }
-remove_js() { for f in $JS_FILES; do rm -f "$JS_DIR/$f"; done; }
-present_js() { for f in $JS_FILES; do if [ -e "$JS_DIR/$f" ]; then echo "$JS_DIR/$f"; fi; done; }
+remove_js() { local f; for f in $JS_FILES; do rm -f "$JS_DIR/$f"; done; }
+present_js() { local f; for f in $JS_FILES; do if [ -e "$JS_DIR/$f" ]; then echo "$JS_DIR/$f"; fi; done; }
 
 # 'git apply' is not atomic when a write fails half-way, so keep a copy of every file the patch touches.
 BACKUP=""

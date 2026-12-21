@@ -46,7 +46,7 @@ export function rejoinTurns(turns) {
 }
 
 // Cut text into pieces of at most `room` UTF-8 bytes, preferring line breaks.
-function chunkText(text, room) {
+function chunkText(text, room, preferBreaks = true) {
     const out = [];
     let rest = text;
     while (Buffer.byteLength(rest) > room) {
@@ -59,8 +59,10 @@ function chunkText(text, room) {
         let cut = lo;
         // Never split a surrogate pair.
         if (cut > 0 && /[\uD800-\uDBFF]/.test(rest[cut - 1])) cut--;
-        const nl = rest.lastIndexOf('\n', cut - 1);
-        if (nl > cut * 0.5) cut = nl + 1;
+        if (preferBreaks) {
+            const nl = rest.lastIndexOf('\n', cut - 1);
+            if (nl > cut * 0.5) cut = nl + 1;
+        }
         out.push(rest.slice(0, cut));
         rest = rest.slice(cut);
     }
@@ -93,6 +95,14 @@ export function splitPromptTurns(blocks, maxTurns = ACP_MAX_TURNS, limit = ACP_T
     const older = rest.slice(0, i + 1);
     if (older.some(b => b.type !== 'text')) return null;
     if (!older.length) return [[header, ...tail]];
+    // Cutting at line breaks reads nicer but can cost a turn; if it does, retry
+    // with plain byte cuts so a prompt that fits is never refused.
+    return fillTurns(header, note, tail, older, used, maxTurns, limit, true)
+        ?? fillTurns(header, note, tail, older, used, maxTurns, limit, false);
+}
+
+function fillTurns(header, note, tailIn, older, used, maxTurns, limit, preferBreaks) {
+    const tail = [...tailIn];
     // The newest part of the older text fills the last turn's spare room (kept
     // next to the latest message); only what remains goes ahead as preload turns.
     let text = older.map(b => b.text).join('\n\n');
@@ -107,11 +117,11 @@ export function splitPromptTurns(blocks, maxTurns = ACP_MAX_TURNS, limit = ACP_T
         let start = lo;
         if (start > 0 && start < text.length && /[\uDC00-\uDFFF]/.test(text[start])) start++;
         const nl = text.indexOf('\n', start);
-        if (start > 0 && nl >= 0 && nl - start < (text.length - start) / 2) start = nl + 1;
+        if (preferBreaks && start > 0 && nl >= 0 && nl - start < (text.length - start) / 2) start = nl + 1;
         carry = text.slice(start);
         text = text.slice(0, start);
     }
-    const pieces = text ? chunkText(text, limit - PRELOAD_ROOM) : [];
+    const pieces = text ? chunkText(text, limit - PRELOAD_ROOM, preferBreaks) : [];
     if (pieces.length + 1 > maxTurns) return null;
     const turns = pieces.map((p, k) => [{ type: 'text', text: preloadText(k + 1, pieces.length, p) }]);
     if (carry) tail.unshift({ type: 'text', text: (pieces.length ? CONTINUED : '') + carry });

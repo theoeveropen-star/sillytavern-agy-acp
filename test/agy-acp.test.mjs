@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Offline tests: node --test test/
+// Offline tests: node --test test/agy-acp.test.mjs
 // No network, no real agy, no model. The backend runs inside a throw-away mini SillyTavern tree
 // (only a stub src/util.js) and spawns test/fake-agy.cjs instead of agy.
 import assert from 'node:assert/strict';
