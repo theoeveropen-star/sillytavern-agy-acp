@@ -42,9 +42,9 @@ git clone https://github.com/theoeveropen-star/sillytavern-agy-acp.git sillytave
 bash sillytavern-agy-acp/install.sh /path/to/SillyTavern
 ```
 
-卸载：`bash sillytavern-agy-acp/install.sh --uninstall /path/to/SillyTavern`（反向打补丁并删掉 `agy-acp.js`；`data/_agy-acp/` 留着，不需要可以自己删）。
+卸载：`bash sillytavern-agy-acp/install.sh --uninstall /path/to/SillyTavern`（反向打补丁并删掉 `agy-acp.js`、`agy-acp-context.js`；`data/_agy-acp/` 留着，不需要可以自己删）。
 
-也可以手动装：把 `src/endpoints/backends/agy-acp.js` 复制到酒馆的同一路径下，然后在酒馆根目录执行 `git apply patches/sillytavern-1.19.1-agy-acp.patch`（如果酒馆文件夹本身不是 git 仓库、却放在别的 git 仓库里面，`git apply` 会什么都不改也不报错，这时用安装脚本，或者先设 `GIT_CEILING_DIRECTORIES` 为酒馆的上一级目录）。补丁改了 6 个文件：`src/constants.js`、`src/endpoints/backends/chat-completions.js`、`public/index.html`、`public/scripts/openai.js`、`public/scripts/RossAscends-mods.js`、`public/scripts/slash-commands.js`。
+也可以手动装：把 `src/endpoints/backends/` 下的 `agy-acp.js` 和 `agy-acp-context.js` 复制到酒馆的同一路径下，然后在酒馆根目录执行 `git apply patches/sillytavern-1.19.1-agy-acp.patch`（如果酒馆文件夹本身不是 git 仓库、却放在别的 git 仓库里面，`git apply` 会什么都不改也不报错，这时用安装脚本，或者先设 `GIT_CEILING_DIRECTORIES` 为酒馆的上一级目录）。补丁改了 6 个文件：`src/constants.js`、`src/endpoints/backends/chat-completions.js`、`public/index.html`、`public/scripts/openai.js`、`public/scripts/RossAscends-mods.js`、`public/scripts/slash-commands.js`。
 
 装完重启酒馆。
 
@@ -70,8 +70,31 @@ bash sillytavern-agy-acp/install.sh /path/to/SillyTavern
 | `agy` 进程数到上限且都在生成 | 429 |
 | 开了多用户 | 403 |
 | 同一个聊天还在生成时又发一条 | 409 |
+| 本轮输入超过约 190 KB | 拆成最多 3 轮按顺序发送，内容一字不删（见下）；拆不开就 413，什么都不发 |
 
 采样参数（temperature、top_p、惩罚项、stop、tools）和回复长度不会传给 ACP，由官方运行时自己决定。
+
+### 长上下文（每轮约 192 KB 上限）
+
+实测 `agy` 会把一轮输入里的所有文字拼成一条，超过约 **192,000 字节**（UTF-8，中文一个字 3 字节，约合 6 万多个汉字）就**悄悄截掉结尾**，不报错。结尾恰好是最新消息和预设末尾的指令，所以模型会答非所问。这个上限按每一轮 `session/prompt` 算，不按整个会话算：同一会话里先发 175 KB、再发 150 KB，两轮都完整送到。换模型、调 token 上限都不影响它。
+
+所以本通道现在这样发：
+
+1. 按实际要发的文字计字节，每轮预算 190,000 字节（给 `agy` 自己的封装留 2,000 字节）。没超就原样发，和以前一样
+2. 超了就**无损拆分**：开头的说明、最新消息、图片和尽量多的近期内容留在最后一轮；更早的设定和聊天记录原样切成段，先作为「预加载」轮发过去，每段都要求模型只回 `OK`。这些回复不会出现在聊天框里，也不计入思维链。最多 3 轮（2 段预加载 + 正式一轮），内容一个字都不删
+3. 3 轮装不下，或者最新一条消息本身就超过上限：在启动 `agy` 之前直接返回 **413**，说明字节数，什么都不发送。请调小「上下文长度」，或缩短最新消息、附加的世界书/设定
+
+顺着聊时只发新消息，这一份也按同样的上限检查；超了就关掉旧会话，带完整上下文开新会话再按上面拆分。拆分发送成功的会话之后照常复用。响应头 `X-AGY-ACP-Turns`、`X-AGY-ACP-Text-Bytes` 写着本次发了几轮、共多少字节。
+
+拆分的已知限制：
+
+- 只有图片、没有文字的最新消息不会把前面的大段文字拆开：如果前面那一整块（比如聊天记录）单独就超过上限，就会 413
+- 任何一段预加载没有正常结束（`stopReason` 不是 `end_turn`，比如被拒答）都按本轮失败处理：返回 502、丢弃会话，正式那一轮不会发
+- 拆分后，开头那段「按角色回答、不要用工具」的说明排在已预加载的设定和记录**之后**（在正式那一轮里），而不是整段上下文最前面
+- 需要超过 3 轮的请求不会自动删减内容，直接 413
+- 预加载的每一轮都要等模型回一句 `OK`，所以长上下文的首字会慢一些，也会多用一点额度
+
+离线测试（不联网、不用真的 `agy`、不调模型，用 `test/fake-agy.cjs` 假装 `agy`）：`node --test test/agy-acp.test.mjs`
 
 ### 已知限制
 
@@ -114,4 +137,6 @@ Adds an **AGY ACP (Native)** chat-completion source to SillyTavern 1.19.1. Silly
 - Single-user SillyTavern only: with `enableUserAccounts: true` the source answers 403, because every account would share one personal `agy` login.
 - The isolated agy home/workdir live in SillyTavern's data folder (`data/_agy-acp/`); override with `AGY_ACP_HOME` / `AGY_ACP_WORKDIR`. `AGY_ACP_MAX_SESSIONS` (default 4) caps live `agy` processes.
 - Do not share accounts, put the token into proxies, or modify `agy`.
+- **Long prompts.** agy joins all text blocks of one prompt turn and silently cuts the *tail* at about 192,000 UTF-8 bytes (the tail is where the latest message and the preset's final instructions live). The cap is per `session/prompt` turn, not per session (175 KB + 150 KB in two turns of one session both arrived intact), and does not depend on the model. The channel budgets 190,000 bytes per turn: a prompt that fits is sent unchanged; a longer one is split losslessly into at most 3 turns: older scenario/history text goes ahead verbatim as text-only "preload" turns that the model only acknowledges with `OK` (hidden from the chat and from reasoning), and the last turn carries the header, the newest context, the latest message and all images. If that is not enough, or the latest message alone is over the cap, it answers **413** before starting agy and sends nothing; nothing is ever shortened. Warm reuse sends only the new message and is checked against the same cap (over it: fresh session, then split). Response headers `X-AGY-ACP-Turns` / `X-AGY-ACP-Text-Bytes` show what was sent. Known limits: an image-only latest message cannot split a preceding text block that is itself over the cap (413); a preload turn that ends with anything but `end_turn` fails the request (502, session dropped); after a split the channel header sits after the preloaded context instead of at the very top; more than 3 turns is refused, not shortened; each preload turn waits for a short reply, so first tokens come later and use a little more quota.
+- Offline tests (no network, no real agy, no model; a fake agy in `test/fake-agy.cjs`): `node --test test/agy-acp.test.mjs`.
 - Not legal advice. Not affiliated with Google or SillyTavern. License: AGPL-3.0.

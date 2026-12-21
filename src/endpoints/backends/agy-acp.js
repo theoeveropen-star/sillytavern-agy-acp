@@ -9,6 +9,7 @@ import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 
 import { getConfigValue } from '../../util.js';
+import { ACP_MAX_TURNS, ACP_TEXT_LIMIT, planPromptTurns, textBytes } from './agy-acp-context.js';
 
 function resolveAgyBinary() {
     if (process.env.AGY_BIN && process.env.AGY_BIN.trim()) {
@@ -602,6 +603,7 @@ async function initAcpSession(proc, desiredModel) {
 }
 
 export async function handleAgyAcpStatus(_request, statusResponse) {
+    statusResponse.setHeader('X-AGY-ACP-Text-Limit', String(ACP_TEXT_LIMIT));
     if (userAccountsEnabled()) {
         return statusResponse.status(403).send({ error: { message: MULTI_USER_MESSAGE }, data: [] });
     }
@@ -733,9 +735,46 @@ export async function handleAgyAcpGenerate(request, response) {
         });
     }
 
+    // Budget the prompt before touching the pool: a request that cannot be sent intact is
+    // refused here, before any session is opened or the previous one is closed.
+    // Warm reuse sends only the incremental blocks, so it is allowed only when those fit one turn.
+    let warm = canWarmReuse(existing, reqType, desiredModel, dialog);
+    let promptBlocks = null;
+    /** @type {any[][]} text-only turns sent (and acknowledged) before the real turn */
+    let preloadTurns = [];
+    if (warm) {
+        const newSystems = systems.filter(s => !existing.committedSystemHashes.has(s.hash));
+        promptBlocks = buildIncrementalPromptBlocks(newSystems, dialog[dialog.length - 1]);
+        if (textBytes(promptBlocks) > ACP_TEXT_LIMIT) {
+            warm = false;
+            promptBlocks = null;
+        }
+    }
+    if (!warm) {
+        const plan = planPromptTurns(buildFullPromptBlocks(systems, dialog, reqType));
+        if (!plan.turns) {
+            console.warn(`[AGY-ACP] prompt too long chat=${chatId} bytes=${plan.original} limit=${ACP_TEXT_LIMIT}x${ACP_MAX_TURNS}; refused before opening a session`);
+            return response.status(413).send({
+                error: {
+                    message: bi(
+                        `AGY ACP: the prompt is ${plan.original} bytes. agy cuts each prompt turn at about 192,000 bytes, and this prompt cannot be split into at most ${ACP_MAX_TURNS} turns of ${ACP_TEXT_LIMIT} bytes without cutting it (the latest message alone may be too long). Nothing was sent. Lower the context size or shorten the latest message / added lore.`,
+                        `AGY ACP：本次请求共 ${plan.original} 字节。agy 每一轮输入超过约 192,000 字节就会截掉结尾，而这次请求无法在不删内容的前提下拆成最多 ${ACP_MAX_TURNS} 轮、每轮 ${ACP_TEXT_LIMIT} 字节（可能是最新一条消息本身就太长）。什么都没有发送。请调小上下文长度，或缩短最新消息、附加的设定。`,
+                    ),
+                },
+            });
+        }
+        promptBlocks = plan.turns.at(-1);
+        preloadTurns = plan.turns.slice(0, -1);
+        if (plan.steps.length) {
+            console.info(`[AGY-ACP] long prompt chat=${chatId} bytes=${plan.original} sent=${plan.bytes} steps=${plan.steps.join(',')}`);
+        }
+    }
+    const turnCount = preloadTurns.length + 1;
+    const sentBytes = textBytes([...preloadTurns.flat(), ...promptBlocks]);
+
     let entry;
     let mode;
-    if (canWarmReuse(existing, reqType, desiredModel, dialog)) {
+    if (warm) {
         entry = existing;
         mode = 'warm';
     } else {
@@ -792,12 +831,8 @@ export async function handleAgyAcpGenerate(request, response) {
         entry.lastUsedAt = Date.now();
     };
 
-    let promptBlocks;
     try {
-        if (mode === 'warm') {
-            const newSystems = systems.filter(s => !entry.committedSystemHashes.has(s.hash));
-            promptBlocks = buildIncrementalPromptBlocks(newSystems, dialog[dialog.length - 1]);
-        } else {
+        if (mode === 'new') {
             if (!ensureCapacity(entry)) throw capacityError();
             entry.proc = new AcpProcess();
             const opened = await initAcpSession(entry.proc, desiredModel);
@@ -805,7 +840,6 @@ export async function handleAgyAcpGenerate(request, response) {
             entry.sessionId = opened.sessionId;
             entry.modelId = opened.activeModel;
             entry.ready = true;
-            promptBlocks = buildFullPromptBlocks(systems, dialog, reqType);
         }
     } catch (error) {
         cleanup();
@@ -829,6 +863,8 @@ export async function handleAgyAcpGenerate(request, response) {
     const modelForResponse = entry.modelId || desiredModel || 'agy-acp';
     let fullContent = '';
     let fullReasoning = '';
+    // True while preload turns run: their acknowledgements never reach the chat.
+    let preloading = false;
 
     if (isStream) {
         response.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
@@ -836,6 +872,8 @@ export async function handleAgyAcpGenerate(request, response) {
         response.setHeader('Connection', 'keep-alive');
         response.setHeader('X-Accel-Buffering', 'no');
         response.setHeader('X-AGY-ACP-Mode', mode);
+        response.setHeader('X-AGY-ACP-Turns', String(turnCount));
+        response.setHeader('X-AGY-ACP-Text-Bytes', String(sentBytes));
         response.flushHeaders?.();
         keepaliveTimer = setInterval(() => {
             if (!response.writableEnded) {
@@ -848,6 +886,8 @@ export async function handleAgyAcpGenerate(request, response) {
         keepaliveTimer.unref?.();
     } else {
         response.setHeader('X-AGY-ACP-Mode', mode);
+        response.setHeader('X-AGY-ACP-Turns', String(turnCount));
+        response.setHeader('X-AGY-ACP-Text-Bytes', String(sentBytes));
     }
 
     const sendError = (message) => {
@@ -888,7 +928,7 @@ export async function handleAgyAcpGenerate(request, response) {
             blockTool(update.title || update.kind || update.toolCallId);
             return;
         }
-        if (toolBlocked !== null) return;
+        if (toolBlocked !== null || preloading) return;
         const text = typeof update.content?.text === 'string' ? update.content.text : '';
         if (!text) return;
 
@@ -915,6 +955,31 @@ export async function handleAgyAcpGenerate(request, response) {
     );
 
     try {
+        // Long prompts: older context goes ahead as text-only turns, each under the per-turn cap.
+        // Tool attempts are still caught above; anything but a clean end_turn fails the request.
+        preloading = true;
+        for (const [i, turn] of preloadTurns.entries()) {
+            const pre = await entry.proc.call(
+                'session/prompt',
+                { sessionId: entry.sessionId, prompt: turn },
+                TURN_TIMEOUT_MS,
+            );
+            if (toolBlocked !== null) {
+                sendError(toolMessage());
+                return;
+            }
+            if (aborted) {
+                closeEntry(entry);
+                console.info(`[AGY-ACP] turn stopped by client during preload ${i + 1}/${preloadTurns.length} chat=${chatId}`);
+                return;
+            }
+            const stop = typeof pre?.stopReason === 'string' ? sanitizeForLog(pre.stopReason, 40) : 'unknown';
+            if (stop !== 'end_turn') {
+                // Wrapped in the bilingual "turn failed" message below.
+                throw new Error(`long context part ${i + 1}/${preloadTurns.length} was not accepted (stopReason=${stop})`);
+            }
+        }
+        preloading = false;
         const result = await entry.proc.call(
             'session/prompt',
             { sessionId: entry.sessionId, prompt: promptBlocks },
@@ -961,7 +1026,7 @@ export async function handleAgyAcpGenerate(request, response) {
                 entry.committedSystemHashes.add(s.hash);
             }
             console.info(
-                `[AGY-ACP] turn ok chat=${chatId} mode=${mode} model=${modelForResponse}` +
+                `[AGY-ACP] turn ok chat=${chatId} mode=${mode} turns=${turnCount} model=${modelForResponse}` +
                 (usage ? ` in=${usage.prompt_tokens} cached=${usage.prompt_tokens_details.cached_tokens} out=${usage.completion_tokens}` : ''),
             );
         } else {
